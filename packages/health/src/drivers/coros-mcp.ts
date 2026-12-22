@@ -252,9 +252,12 @@ export class CorosMcpDriver extends BaseDeviceCloudDriver {
     const day = options?.endDate || new Date().toISOString().slice(0, 10)
     if (!/^\d{4}-\d\d-\d\d$/.test(day) || new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) !== day) throw new RangeError('Expected an observation calendar date')
     const readings: FitnessReading[] = []
-    for (const [tool, args] of [['queryFitnessAssessmentOverview', {}], ['queryTrainingLoadAssessment', { days: 7 }], ['queryRecoveryStatus', {}]] as const) {
+    // One tool since the 2026-12-17 COROS release, which retired the separate
+    // overview, training load and recovery tools. Dates are left out: only a
+    // dateless read answers current values, and trainingLoad refuses dates.
+    for (const args of [{ section: 'overview' }, { section: 'trainingLoad', days: 7 }, { section: 'recovery' }]) {
       try {
-        readings.push(...parseCorosFitness(corosMcpText(await this.mcp.call(tool, args)), day))
+        readings.push(...parseCorosFitness(corosMcpText(await this.mcp.call('queryEvoLab', args)), day))
       }
       catch (error) {
         if (!readings.length) throw error
@@ -296,9 +299,10 @@ export class CorosMcpDriver extends BaseDeviceCloudDriver {
   }
 
   async getHeartRate(): Promise<HeartRateSample[]> {
-    const text = corosMcpText(await this.mcp.call('queryRestingHeartRate', { days: 30 }))
+    const text = corosMcpText(await this.mcp.call('queryDailyHealthData', { days: 30, metrics: 'heartRate' }))
     return corosMcpDays(text).flatMap(({ day, text }) => {
-      const bpm = /(?:Resting (?:Heart Rate|HR)):\s*([\d.]+)\s*bpm/i.exec(text)
+      // Label-scoped: the same day also carries its average, minimum and maximum.
+      const bpm = /\bResting(?: (?:Heart Rate|HR))?\**\s*[:：]\**\s*([\d.]+)\s*bpm/i.exec(text)
       return bpm && Number(bpm[1]) > 0 ? [{ timestamp: `${day}T00:00:00Z`, bpm: Number(bpm[1]), source: 'resting' }] : []
     })
   }

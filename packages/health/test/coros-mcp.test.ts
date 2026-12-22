@@ -13,11 +13,12 @@ const server = Bun.serve({ port: 0, async fetch(request) {
   if (unauthorized) return Response.json({ token: 'never-print-me' }, { status: 401 })
   if (failed) return Response.json({ access_token: 'never-print-me' }, { status: 429, headers: { 'Retry-After': '42' } })
   const text = authenticationFailed ? 'Client authentication is missing, expired, or invalid. Diagnostic advice: Verify COROS login status.'
+    : body.params?.name === 'queryDailyHealthData' && body.params.arguments?.metrics === 'heartRate' ? 'Heart Rate — Last 30 days\n\n--- 20261016 ---\nAverage Heart Rate: 71 bpm\nMinimum Heart Rate: 44 bpm\nResting Heart Rate: 48 bpm\n\n--- 20261017 ---\nAverage Heart Rate: 70 bpm'
     : body.params?.name === 'queryDailyHealthData' ? 'Daily Health Data — Last 7 days | HRV Baseline: 42 ms\n\n--- 20261016 ---\nSteps: 0 | Calories: 0 kcal | Exercise: 0 min'
     : body.params?.name === 'querySleepOverview' ? 'Sleep Overview\n\n2026-10-15\nSleep Score: 91\nDaily Sleep: 7h 57min (incl. naps)'
-      : body.params?.name === 'queryFitnessAssessmentOverview' ? 'Running Fitness: 82.5\nVO2max: 55.2 ml/kg/min'
-        : body.params?.name === 'queryTrainingLoadAssessment' ? 'Base Fitness: 60\nTraining Load: 0'
-          : body.params?.name === 'queryRecoveryStatus' ? 'Recovery: 80%'
+      : body.params?.name === 'queryEvoLab' && body.params.arguments?.section === 'overview' ? 'Running Fitness: 82.5\nVO2max: 55.2 ml/kg/min'
+        : body.params?.name === 'queryEvoLab' && body.params.arguments?.section === 'trainingLoad' && !body.params.arguments.startDate ? 'Base Fitness: 60\nTraining Load: 0'
+          : body.params?.name === 'queryEvoLab' && body.params.arguments?.section === 'recovery' ? 'Recovery: 80%'
       : 'No sport records found from 2000-01-01 to 2026-10-21.'
   const answer = { jsonrpc: '2.0', id: body.id, result: body.method === 'initialize' ? { protocolVersion: '2025-06-18' } : { content: [{ type: 'text', text: JSON.stringify(text) }], isError: false } }
   return new Response(`event: message\r\ndata: ${JSON.stringify(answer)}\r\n\r\n`, { headers: { 'Content-Type': 'text/event-stream', 'Mcp-Session-Id': 'test-session' } })
@@ -52,6 +53,15 @@ describe('COROS public MCP', () => {
     const metrics = await driver.getFitness({ endDate: '2026-11-07' })
     expect(metrics.map(row => row.value)).toEqual([82.5, 55.2, 60, 0, 80])
     expect(metrics.every(row => row.day === '2026-11-07' && row.observed)).toBe(true)
+  })
+  test('reads resting heart rate from the daily summary, never the day average or minimum', async () => {
+    const driver = new CorosMcpDriver('test-token', { region: 'us', endpoint: server.url.toString() })
+    expect(await driver.getHeartRate()).toEqual([{ timestamp: '2026-10-16T00:00:00Z', bpm: 48, source: 'resting' }])
+  })
+  test('calls no tool COROS retired on 2026-12-17', () => {
+    const names = calls.map(call => call.params?.name).filter(Boolean)
+    for (const retired of ['queryRestingHeartRate', 'queryFitnessAssessmentOverview', 'queryTrainingLoadAssessment', 'queryRecoveryStatus'])
+      expect(names).not.toContain(retired)
   })
   test('refuses incomplete activity metadata rather than losing or misdating history', () => {
     expect(() => parseCorosMcpActivities('Sport Records\n1. Running — 2026-10-21\nDuration: 1:00:00')).toThrow('missing a stable identifier')
