@@ -1,5 +1,15 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-health/compare/v0.1.43...v0.1.44)
+
+## 🐛 Bug Fixes
+
+- **coros**: read fitness and resting heart rate from the tools COROS kept ([5fe66e4](https://github.com/stacksjs/ts-health/commit/5fe66e4)) _(by Chris)_
+
+## Contributors
+
+- _Chris_
+
 [Compare changes](https://github.com/stacksjs/ts-health/compare/v0.1.42...v0.1.43)
 
 ## ✨ Features
