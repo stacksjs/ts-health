@@ -92,11 +92,19 @@ export class WithingsDriver implements HealthDriver {
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: body.toString(),
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
     })
 
     if (!response.ok) {
       const text = await response.text()
-      throw new Error(`Withings API error ${response.status}: ${text}`)
+      const err = new Error(`Withings API error ${response.status}: ${text}`)
+      const retry = response.headers.get('retry-after')
+      if (response.status === 429 && retry) {
+        const secs = Number(retry)
+        if (Number.isFinite(secs) && secs >= 0) (err as any).retryAfterSeconds = Math.round(secs)
+      }
+      throw err
     }
 
     const json = await response.json() as {
@@ -177,18 +185,21 @@ export class WithingsDriver implements HealthDriver {
       category: 1, // real measurements only (not user objectives)
     })
 
-    return groups.map((grp) => {
+    return groups.flatMap((grp) => {
       const measures = this.extractMeasures(grp)
+      const weight = measures[MEASURE_TYPE.WEIGHT]
+      // Skip BP/HR/temp-only measure groups that carry no weight reading so
+      // they never poison body-composition analytics with weight = 0.
+      if (weight === undefined) return []
       const timestamp = new Date(grp.date * 1000).toISOString()
       const day = this.localDay(grp.date, timezone)
-      const weight = measures[MEASURE_TYPE.WEIGHT]
       const waterMass = measures[MEASURE_TYPE.WATER_MASS]
 
-      return {
+      return [{
         id: String(grp.grpid),
         day,
         timestamp,
-        weight: weight ?? 0,
+        weight,
         bmi: measures[MEASURE_TYPE.BMI],
         bodyFatPercentage: measures[MEASURE_TYPE.FAT_RATIO],
         fatMassWeight: measures[MEASURE_TYPE.FAT_MASS_WEIGHT],
@@ -201,7 +212,7 @@ export class WithingsDriver implements HealthDriver {
         basalMetabolicRate: measures[MEASURE_TYPE.BASAL_METABOLIC_RATE],
         heartRate: measures[MEASURE_TYPE.HEART_PULSE],
         source: 'withings' as const,
-      }
+      }]
     })
   }
 

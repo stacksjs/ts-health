@@ -99,7 +99,13 @@ export class OuraDriver implements HealthDriver {
 
     if (!response.ok) {
       const body = await response.json().catch(() => null)
-      throw new OuraApiError(response.status, endpoint.split('/').at(-1)!, body && typeof body === 'object' && 'detail' in body ? body.detail : null)
+      const err = new OuraApiError(response.status, endpoint.split('/').at(-1)!, body && typeof body === 'object' && 'detail' in body ? body.detail : null)
+      const retry = response.headers.get('retry-after')
+      if (response.status === 429 && retry) {
+        const secs = Number(retry)
+        if (Number.isFinite(secs) && secs >= 0) (err as any).retryAfterSeconds = Math.round(secs)
+      }
+      throw err
     }
 
     return response.json() as Promise<T>
@@ -292,9 +298,17 @@ export class OuraDriver implements HealthDriver {
 
   async getSleep(options?: DateRangeOptions): Promise<SleepSession[]> {
     const params = this.buildDateParams(options)
+    // Oura's `/v2/usercollection/sleep` treats `end_date` as end-exclusive;
+    // request +1 day and clip locally so the final day's sleep is not dropped.
+    if (params.end_date) {
+      const next = new Date(Date.parse(`${params.end_date}T00:00:00Z`) + 86_400_000)
+      if (Number.isFinite(next.getTime())) params.end_date = next.toISOString().slice(0, 10)
+    }
     const raw = await this.fetchAllPages<OuraSleepResponse>('/v2/usercollection/sleep', params)
 
-    return raw.map(s => this.mapSleepSession(s))
+    return raw
+      .filter(s => (!options?.startDate || s.day >= options.startDate) && (!options?.endDate || s.day <= options.endDate))
+      .map(s => this.mapSleepSession(s))
   }
 
   async getDailySleep(options?: DateRangeOptions): Promise<DailySleepSummary[]> {

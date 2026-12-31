@@ -133,15 +133,22 @@ async function post(provider: DeviceCloudProvider, url: string, client: DeviceOA
     body.set('client_id', client.clientId)
     body.set('client_secret', client.clientSecret)
   }
-  const response = await fetch(url, { method: 'POST', headers, body })
+  const response = await fetch(url, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(20_000) })
   const text = await response.text()
   let json: any = null
   try {
     json = text ? JSON.parse(text) : null
   }
   catch {}
-  if (!response.ok)
-    throw new DeviceOAuthError(provider, response.status, `${provider} token endpoint ${response.status}: ${text.slice(0, 200)}`)
+  if (!response.ok) {
+    const err = new DeviceOAuthError(provider, response.status, `${provider} token endpoint ${response.status}: ${text.slice(0, 200)}`)
+    const retry = response.headers.get('retry-after')
+    if (response.status === 429 && retry) {
+      const secs = Number(retry)
+      if (Number.isFinite(secs) && secs >= 0) (err as any).retryAfterSeconds = Math.round(secs)
+    }
+    throw err
+  }
   // COROS answers 200 with its own result code.
   if (provider === 'coros' && json && json.result !== undefined && !/^0+$/.test(String(json.result)))
     throw new DeviceOAuthError(provider, response.status, `coros token endpoint result ${json.result}: ${json.message || 'refused'}`)

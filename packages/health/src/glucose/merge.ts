@@ -26,25 +26,39 @@ const ms = (iso: string): number => Date.parse(iso)
 export function mergeGlucoseReadings(readings: GlucoseReading[], options: { windowMs?: number, priority?: readonly GlucoseSourceType[] } = {}): GlucoseReading[] {
   const windowMs = options.windowMs ?? 150_000
   const priority = options.priority ?? GLUCOSE_SOURCE_PRIORITY
-  const cgm = readings.filter(r => r.kind === 'cgm').sort((a, b) => rank(a.source, priority) - rank(b.source, priority) || ms(a.timestamp) - ms(b.timestamp))
-  const kept: GlucoseReading[] = []
-  const taken: number[] = []
-  for (const reading of cgm) {
-    const t = ms(reading.timestamp)
-    // Binary search the kept instants for a neighbour inside the window.
-    let lo = 0
-    let hi = taken.length
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1
-      if (taken[mid]! < t) lo = mid + 1
-      else hi = mid
+  const cgm = readings
+    .filter(r => r.kind === 'cgm')
+    .map(r => ({ reading: r, t: ms(r.timestamp), r: rank(r.source, priority) }))
+    .sort((a, b) => a.r - b.r || a.t - b.t)
+
+  // Grid-bucketed O(N) neighbor lookup: each bucket spans `windowMs`, so any
+  // neighbor within `windowMs` is guaranteed to lie in bucket b-1, b, or b+1.
+  const bucketSize = Math.max(1, windowMs)
+  const buckets = new Map<number, number[]>()
+  const kept: Array<{ reading: GlucoseReading, t: number }> = []
+
+  for (const item of cgm) {
+    const b = Math.floor(item.t / bucketSize)
+    let near = false
+    for (let k = b - 1; k <= b + 1 && !near; k++) {
+      const list = buckets.get(k)
+      if (!list) continue
+      for (let i = 0; i < list.length; i++) {
+        if (Math.abs(list[i]! - item.t) <= windowMs) {
+          near = true
+          break
+        }
+      }
     }
-    const near = (lo < taken.length && taken[lo]! - t <= windowMs) || (lo > 0 && t - taken[lo - 1]! <= windowMs)
     if (near) continue
-    kept.push(reading)
-    taken.splice(lo, 0, t)
+    kept.push(item)
+    const list = buckets.get(b)
+    if (list) list.push(item.t)
+    else buckets.set(b, [item.t])
   }
-  return [...kept, ...readings.filter(r => r.kind !== 'cgm')].sort((a, b) => ms(a.timestamp) - ms(b.timestamp))
+
+  const nonCgm = readings.filter(r => r.kind !== 'cgm').map(r => ({ reading: r, t: ms(r.timestamp) }))
+  return [...kept, ...nonCgm].sort((a, b) => a.t - b.t).map(item => item.reading)
 }
 
 /**
@@ -56,27 +70,72 @@ export function mergeGlucoseReadings(readings: GlucoseReading[], options: { wind
 export function mergeInsulinDoses(doses: InsulinDose[], options: { windowMs?: number, priority?: readonly GlucoseSourceType[] } = {}): InsulinDose[] {
   const windowMs = options.windowMs ?? 120_000
   const priority = options.priority ?? GLUCOSE_SOURCE_PRIORITY
-  const ordered = [...doses].sort((a, b) => rank(a.source, priority) - rank(b.source, priority))
-  const kept: InsulinDose[] = []
-  for (const dose of ordered) {
-    const duplicate = kept.some(other => other.source !== dose.source
-      && other.kind === dose.kind
-      && Math.abs(ms(other.timestamp) - ms(dose.timestamp)) <= windowMs
-      && (dose.kind === 'basal' || Math.abs(other.units - dose.units) <= Math.max(0.05, other.units * 0.02)))
-    if (!duplicate) kept.push(dose)
+  const ordered = doses
+    .map(dose => ({ dose, t: ms(dose.timestamp), r: rank(dose.source, priority) }))
+    .sort((a, b) => a.r - b.r || a.t - b.t)
+
+  const bucketSize = Math.max(1, windowMs)
+  const buckets = new Map<string, Array<{ dose: InsulinDose, t: number }>>()
+  const kept: Array<{ dose: InsulinDose, t: number }> = []
+
+  for (const item of ordered) {
+    const b = Math.floor(item.t / bucketSize)
+    let duplicate = false
+    for (let k = b - 1; k <= b + 1 && !duplicate; k++) {
+      const list = buckets.get(`${item.dose.kind}:${k}`)
+      if (!list) continue
+      for (let i = 0; i < list.length; i++) {
+        const other = list[i]!
+        if (other.dose.source !== item.dose.source
+          && Math.abs(other.t - item.t) <= windowMs
+          && (item.dose.kind === 'basal' || Math.abs(other.dose.units - item.dose.units) <= Math.max(0.05, other.dose.units * 0.02))) {
+          duplicate = true
+          break
+        }
+      }
+    }
+    if (duplicate) continue
+    kept.push(item)
+    const key = `${item.dose.kind}:${b}`
+    const list = buckets.get(key)
+    if (list) list.push(item)
+    else buckets.set(key, [item])
   }
-  return kept.sort((a, b) => ms(a.timestamp) - ms(b.timestamp))
+  return kept.sort((a, b) => a.t - b.t).map(item => item.dose)
 }
 
 /** Carb entries from several sources as one list: the same grams within `windowMs` (default 5 minutes) is one meal. */
 export function mergeCarbEntries(entries: CarbEntry[], options: { windowMs?: number, priority?: readonly GlucoseSourceType[] } = {}): CarbEntry[] {
   const windowMs = options.windowMs ?? 300_000
   const priority = options.priority ?? GLUCOSE_SOURCE_PRIORITY
-  const ordered = [...entries].sort((a, b) => rank(a.source, priority) - rank(b.source, priority))
-  const kept: CarbEntry[] = []
-  for (const entry of ordered) {
-    const duplicate = kept.some(other => other.source !== entry.source && other.grams === entry.grams && Math.abs(ms(other.timestamp) - ms(entry.timestamp)) <= windowMs)
-    if (!duplicate) kept.push(entry)
+  const ordered = entries
+    .map(entry => ({ entry, t: ms(entry.timestamp), r: rank(entry.source, priority) }))
+    .sort((a, b) => a.r - b.r || a.t - b.t)
+
+  const bucketSize = Math.max(1, windowMs)
+  const buckets = new Map<string, Array<{ entry: CarbEntry, t: number }>>()
+  const kept: Array<{ entry: CarbEntry, t: number }> = []
+
+  for (const item of ordered) {
+    const b = Math.floor(item.t / bucketSize)
+    let duplicate = false
+    for (let k = b - 1; k <= b + 1 && !duplicate; k++) {
+      const list = buckets.get(`${item.entry.grams}:${k}`)
+      if (!list) continue
+      for (let i = 0; i < list.length; i++) {
+        const other = list[i]!
+        if (other.entry.source !== item.entry.source && Math.abs(other.t - item.t) <= windowMs) {
+          duplicate = true
+          break
+        }
+      }
+    }
+    if (duplicate) continue
+    kept.push(item)
+    const key = `${item.entry.grams}:${b}`
+    const list = buckets.get(key)
+    if (list) list.push(item)
+    else buckets.set(key, [item])
   }
-  return kept.sort((a, b) => ms(a.timestamp) - ms(b.timestamp))
+  return kept.sort((a, b) => a.t - b.t).map(item => item.entry)
 }

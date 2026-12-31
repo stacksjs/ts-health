@@ -234,8 +234,11 @@ export class CorosMcpDriver extends BaseDeviceCloudDriver {
   async downloadActivityFile(activity: CloudActivity): Promise<CloudActivityFile | null> {
     if (activity.providerSportType === undefined) throw failure('recording has no sport discriminator')
     await this.options.reserveFitDownload?.()
-    const day = activity.startTime.slice(0, 10).replaceAll('-', '')
-    const text = corosMcpText(await this.mcp.call('queryActivityFitFileDownloadUrls', { labelId: activity.id, sportType: activity.providerSportType, startDate: day, endDate: day, limit: 1 }))
+    // Widen by ±1 day so activities whose local calendar date differs from UTC still match.
+    const startMs = Date.parse(activity.startTime)
+    const fromDay = Number.isFinite(startMs) ? new Date(startMs - 86_400_000).toISOString().slice(0, 10).replaceAll('-', '') : activity.startTime.slice(0, 10).replaceAll('-', '')
+    const toDay = Number.isFinite(startMs) ? new Date(startMs + 86_400_000).toISOString().slice(0, 10).replaceAll('-', '') : fromDay
+    const text = corosMcpText(await this.mcp.call('queryActivityFitFileDownloadUrls', { labelId: activity.id, sportType: activity.providerSportType, startDate: fromDay, endDate: toDay, limit: 10 }))
     const link = /https:\/\/[^\s"<>]+/.exec(text)?.[0]
     if (!link) throw failure('recording download link was unavailable')
     const url = new URL(link)
@@ -303,7 +306,7 @@ export class CorosMcpDriver extends BaseDeviceCloudDriver {
     return corosMcpDays(text).flatMap(({ day, text }) => {
       // Label-scoped: the same day also carries its average, minimum and maximum.
       const bpm = /\bResting(?: (?:Heart Rate|HR))?\**\s*[:：]\**\s*([\d.]+)\s*bpm/i.exec(text)
-      return bpm && Number(bpm[1]) > 0 ? [{ timestamp: `${day}T00:00:00Z`, bpm: Number(bpm[1]), source: 'resting' }] : []
+      return bpm && Number(bpm[1]) > 0 ? [{ day, timestamp: `${day}T00:00:00Z`, bpm: Number(bpm[1]), source: 'resting' }] : []
     })
   }
 
@@ -320,7 +323,7 @@ export class CorosMcpDriver extends BaseDeviceCloudDriver {
     const text = corosMcpText(await this.mcp.call('querySleepHrv', { startDate: (options?.startDate || '').replaceAll('-', ''), endDate: (options?.endDate || '').replaceAll('-', ''), days: 7 }))
     return corosMcpDays(text).flatMap(({ day, text }) => {
       const hrv = /(?:Average HRV|HRV Average|HRV):\s*([\d.]+)\s*ms/i.exec(text)
-      return hrv && Number(hrv[1]) > 0 ? [{ timestamp: `${day}T00:00:00Z`, hrv: Number(hrv[1]) }] : []
+      return hrv && Number(hrv[1]) > 0 ? [{ day, timestamp: `${day}T00:00:00Z`, hrv: Number(hrv[1]) }] : []
     })
   }
 }

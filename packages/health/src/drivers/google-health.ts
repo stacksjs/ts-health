@@ -408,7 +408,7 @@ export class GoogleHealthDriver implements HealthDriver {
     return rows.flatMap(({ dailyHeartRateVariability }) => {
       const day = calendarDate(dailyHeartRateVariability?.date)
       const hrv = positive(dailyHeartRateVariability?.averageHeartRateVariabilityMilliseconds)
-      return day && hrv ? [{ timestamp: `${day}T12:00:00Z`, hrv }] : []
+      return day && hrv ? [{ day, timestamp: `${day}T12:00:00Z`, hrv }] : []
     })
   }
 

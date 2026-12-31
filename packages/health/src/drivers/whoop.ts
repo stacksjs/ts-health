@@ -25,6 +25,101 @@ import type {
 
 const WHOOP_API_BASE = 'https://api.prod.whoop.com/developer'
 
+const WHOOP_SPORT_NAMES: Readonly<Record<number, string>> = {
+  [-1]: 'activity',
+  0: 'running',
+  1: 'cycling',
+  16: 'baseball',
+  17: 'basketball',
+  18: 'rowing',
+  22: 'golf',
+  24: 'ice_hockey',
+  25: 'lacrosse',
+  27: 'rugby',
+  28: 'sailing',
+  29: 'skiing',
+  30: 'soccer',
+  31: 'softball',
+  32: 'squash',
+  33: 'swimming',
+  34: 'tennis',
+  35: 'track_and_field',
+  36: 'volleyball',
+  39: 'boxing',
+  42: 'dance',
+  43: 'pilates',
+  44: 'yoga',
+  45: 'weightlifting',
+  47: 'cross_country_skiing',
+  48: 'functional_fitness',
+  49: 'duathlon',
+  51: 'gymnastics',
+  52: 'hiking',
+  55: 'kayaking',
+  56: 'martial_arts',
+  57: 'mountain_biking',
+  59: 'powerlifting',
+  60: 'rock_climbing',
+  61: 'paddleboarding',
+  62: 'triathlon',
+  63: 'walking',
+  64: 'surfing',
+  65: 'elliptical',
+  66: 'stairmaster',
+  70: 'meditation',
+  71: 'other',
+  73: 'diving',
+  82: 'ultimate',
+  83: 'climber',
+  84: 'jumping_rope',
+  85: 'australian_football',
+  86: 'skateboarding',
+  87: 'coaching',
+  88: 'ice_bath',
+  89: 'commuting',
+  90: 'gaming',
+  91: 'snowboarding',
+  92: 'motocross',
+  93: 'caddying',
+  94: 'obstacle_course_racing',
+  95: 'motor_racing',
+  96: 'hiit',
+  97: 'spin',
+  98: 'jiu_jitsu',
+  99: 'manual_labor',
+  100: 'cricket',
+  101: 'pickleball',
+  102: 'inline_skating',
+  103: 'box_fitness',
+  104: 'spikeball',
+  105: 'wheelchair_pushing',
+  106: 'paddle_tennis',
+  107: 'barre',
+  108: 'stage_performance',
+  109: 'high_stress_work',
+  110: 'parkour',
+  111: 'gaelic_football',
+  112: 'hurling_camogie',
+  113: 'circus_arts',
+  121: 'massage_therapy',
+  123: 'strength_trainer',
+  125: 'watching_sports',
+  126: 'assault_bike',
+  127: 'kickboxing',
+  128: 'stretching',
+  230: 'table_tennis',
+  231: 'badminton',
+  232: 'netball',
+  233: 'sauna',
+  234: 'disc_golf',
+  235: 'yard_work',
+  236: 'air_compression',
+  237: 'percussive_massage',
+  238: 'paintball',
+  239: 'ice_skating',
+  240: 'handball',
+}
+
 /**
  * The wearer's calendar day at an instant, from the offset WHOOP records
  * with each sleep and workout ("-08:00"). WHOOP's times are UTC, so their
@@ -87,11 +182,19 @@ export class WhoopDriver implements HealthDriver {
       headers: {
         Authorization: `Bearer ${this.accessToken}`,
       },
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
     })
 
     if (!response.ok) {
       const body = await response.text()
-      throw new Error(`WHOOP API error ${response.status}: ${body}`)
+      const err = new Error(`WHOOP API error ${response.status}: ${body}`)
+      const retry = response.headers.get('retry-after')
+      if (response.status === 429 && retry) {
+        const secs = Number(retry)
+        if (Number.isFinite(secs) && secs >= 0) (err as any).retryAfterSeconds = Math.round(secs)
+      }
+      throw err
     }
 
     const value = await response.json()
@@ -165,7 +268,7 @@ export class WhoopDriver implements HealthDriver {
     return raw
       .filter(c => c.score !== null)
       .map(c => ({
-        day: c.start.slice(0, 10),
+        day: whoopLocalDay(c.start, c.timezone_offset),
         score: Math.round((c.score!.strain / 21) * 100),
         strain: c.score!.strain,
         kilojoules: c.score!.kilojoule,
@@ -187,20 +290,26 @@ export class WhoopDriver implements HealthDriver {
     const params = this.buildDateParams(options)
     const raw = await this.fetchAllPages<WhoopWorkout>('/v2/activity/workout', params)
 
-    return raw.map(w => ({
-      // Retain the old stable identity where WHOOP supplies the migration id.
-      id: String(w.activity_v1_id ?? w.id),
-      activity: `sport_${w.sport_id}`,
-      day: whoopLocalDay(w.start, w.timezone_offset),
-      startDatetime: w.start,
-      endDatetime: w.end,
-      calories: w.score ? Math.round(w.score.kilojoule * 0.239) : undefined,
-      distance: w.score?.distance_meter ?? undefined,
-      averageHeartRate: w.score?.average_heart_rate,
-      maxHeartRate: w.score?.max_heart_rate,
-      source: 'whoop' as const,
-      details: w as unknown as Record<string, unknown>,
-    }))
+    return raw.map((w) => {
+      const sportName = (w as unknown as { sport_name?: string }).sport_name
+      const activity = (typeof sportName === 'string' && sportName.trim())
+        ? sportName.trim()
+        : WHOOP_SPORT_NAMES[w.sport_id] ?? `sport_${w.sport_id}`
+      return {
+        // Retain the old stable identity where WHOOP supplies the migration id.
+        id: String(w.activity_v1_id ?? w.id),
+        activity,
+        day: whoopLocalDay(w.start, w.timezone_offset),
+        startDatetime: w.start,
+        endDatetime: w.end,
+        calories: w.score ? Math.round(w.score.kilojoule * 0.239) : undefined,
+        distance: w.score?.distance_meter ?? undefined,
+        averageHeartRate: w.score?.average_heart_rate,
+        maxHeartRate: w.score?.max_heart_rate,
+        source: 'whoop' as const,
+        details: w as unknown as Record<string, unknown>,
+      }
+    })
   }
 
   // ===========================================================================
@@ -260,6 +369,7 @@ export class WhoopDriver implements HealthDriver {
     return recoveries
       .filter(r => r.contributors.hrvBalance !== undefined)
       .map(r => ({
+        day: r.day,
         timestamp: r.timestamp ?? `${r.day}T00:00:00Z`,
         hrv: r.contributors.hrvBalance!,
       }))
@@ -288,7 +398,7 @@ export class WhoopDriver implements HealthDriver {
   async getStress(options?: DateRangeOptions): Promise<DailyStress[]> {
     const cycles = await this.fetchAllPages<WhoopCycle>('/v2/cycle', this.buildDateParams(options))
     return cycles.filter(c => c.score != null).map(c => ({
-      day: c.start.slice(0, 10),
+      day: whoopLocalDay(c.start, c.timezone_offset),
       strain: c.score!.strain,
       source: 'whoop' as const,
     }))

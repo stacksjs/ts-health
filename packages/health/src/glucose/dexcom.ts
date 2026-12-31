@@ -1,6 +1,6 @@
 import type { CarbEntry, GlucoseDriver, GlucoseFetch, GlucoseRange, GlucoseReading, InsulinDose, PumpStatus } from './types'
 import { GlucoseSourceError } from './types'
-import { normalizeTrend, plausibleMgdl, rangeMs, requestJson, toIso, uniqueById } from './units'
+import { mmolToMgdl, normalizeTrend, plausibleMgdl, rangeMs, requestJson, toIso, uniqueById } from './units'
 
 /** Dexcom keeps separate clouds per region; an account lives in exactly one. */
 export type DexcomRegion = 'us' | 'eu' | 'jp' | 'sandbox'
@@ -106,11 +106,18 @@ export class DexcomDriver implements GlucoseDriver {
     const readings: GlucoseReading[] = []
     for (const row of await this.records('egvs', range)) {
       const timestamp = toIso(`${row?.systemTime}Z`)
-      if (!timestamp || !plausibleMgdl(row.value) || (row.unit && row.unit !== 'mg/dL')) continue
+      if (!timestamp) continue
+      const unit = typeof row.unit === 'string' ? row.unit.trim().toLowerCase() : 'mg/dl'
+      const rawVal = Number(row.value)
+      let mgdl: number
+      if (unit === 'mmol/l') mgdl = mmolToMgdl(rawVal)
+      else if (!row.unit || unit === 'mg/dl') mgdl = Math.round(rawVal)
+      else continue
+      if (!plausibleMgdl(mgdl)) continue
       readings.push({
         id: String(row.recordId ?? `egv-${row.systemTime}`),
         timestamp,
-        mgdl: Math.round(row.value),
+        mgdl,
         trend: normalizeTrend(row.trend),
         kind: 'cgm',
         device: typeof row.displayDevice === 'string' ? `Dexcom ${row.transmitterGeneration ?? ''}`.trim() : undefined,

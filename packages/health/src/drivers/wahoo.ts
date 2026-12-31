@@ -1,6 +1,6 @@
 import type { DateRangeOptions, HealthMetric } from '../types'
 import type { CloudActivity, CloudActivityFile } from './device-cloud'
-import { BaseDeviceCloudDriver, DeviceCloudError, deviceCloudFailure, fileBytes, numeric, positive, rangeOf } from './device-cloud'
+import { BaseDeviceCloudDriver, DeviceCloudError, deviceCloudFailure, fileBytes, isPrivateOrLoopbackHost, numeric, positive, rangeOf } from './device-cloud'
 
 /**
  * Wahoo's Cloud API (https://cloud-api.wahooligan.com), for apps Wahoo has
@@ -144,7 +144,7 @@ export class WahooCloudDriver extends BaseDeviceCloudDriver {
   }
 
   private async call(path: string, init: RequestInit = {}, what = path): Promise<Response> {
-    const response = await fetch(`${this.baseUrl}${path}`, { ...init, headers: { Authorization: `Bearer ${this.accessToken}`, Accept: 'application/json' } })
+    const response = await fetch(`${this.baseUrl}${path}`, { ...init, headers: { Authorization: `Bearer ${this.accessToken}`, Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) })
     if (!response.ok)
       throw await deviceCloudFailure('wahoo', response, what)
     return response
@@ -221,9 +221,11 @@ export class WahooCloudDriver extends BaseDeviceCloudDriver {
     if (!activity.fileUrl)
       return null
     const url = new URL(activity.fileUrl)
-    if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1')
-      throw new DeviceCloudError('Wahoo file links must be https', { provider: 'wahoo', status: 0 })
-    const response = await fetch(url, { headers: { Accept: 'application/octet-stream' } })
+    const testBase = this.baseUrl !== WAHOO_API_BASE ? new URL(this.baseUrl).origin : null
+    const sameTestOrigin = testBase !== null && url.origin === testBase
+    if (!sameTestOrigin && (url.protocol !== 'https:' || url.username || url.password || isPrivateOrLoopbackHost(url.hostname)))
+      throw new DeviceCloudError('Wahoo file links must be public https URLs', { provider: 'wahoo', status: 0 })
+    const response = await fetch(url, { headers: { Accept: 'application/octet-stream' }, redirect: 'error', signal: AbortSignal.timeout(30_000) })
     return { bytes: await fileBytes('wahoo', response, 'downloading the .fit'), filename: `wahoo-${activity.id}.fit`, format: 'fit' }
   }
 }

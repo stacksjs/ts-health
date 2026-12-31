@@ -193,7 +193,7 @@ export class TrainingPeaksHealthDriver implements HealthDriver {
 
     // This API is a log of completed activities. A future plan has no
     // actual duration and must not turn into a completed workout.
-    return raw.filter((workout: any) => workout.completed === true || (workout.completed == null && Number(workout.totalTime) > 0)).map((w: {
+    return raw.filter((workout: any) => workout.completed === true || (workout.completed == null && Number(workout.totalTime) > 0)).flatMap((w: {
       workoutId: number
       workoutDay: string
       title: string
@@ -213,20 +213,24 @@ export class TrainingPeaksHealthDriver implements HealthDriver {
     }) => {
       const durationSec = (w.totalTime ?? 0) * 3600
       const day = w.workoutDay?.slice(0, 10)
-      const startTime = w.startTime ?? `${day}T00:00:00`
+      if (!day) return []
+      const rawStart = w.startTime ?? `${day}T00:00:00Z`
+      const startIso = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(rawStart) ? rawStart : `${rawStart}Z`
+      const startMs = Date.parse(startIso)
+      if (!Number.isFinite(startMs)) return []
 
-      return {
+      return [{
         id: w.workoutId.toString(),
         activity: getWorkoutTypeName(w.workoutTypeValueId),
         day,
-        startDatetime: startTime,
-        endDatetime: new Date(new Date(startTime).getTime() + durationSec * 1000).toISOString(),
+        startDatetime: startIso,
+        endDatetime: new Date(startMs + durationSec * 1000).toISOString(),
         calories: w.calories || undefined,
         distance: w.distance || undefined,
         averageHeartRate: w.heartRateAverage,
         maxHeartRate: w.heartRateMaximum,
         source: 'trainingpeaks' as const,
-      }
+      }]
     })
   }
 

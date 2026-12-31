@@ -188,14 +188,57 @@ export async function deviceCloudFailure(provider: DeviceCloudProvider, response
   return new DeviceCloudError(message, { provider, status: response.status, body })
 }
 
-/** The bytes of a file response, refusing an answer that is plainly not a file (JSON or HTML). */
-export async function fileBytes(provider: DeviceCloudProvider, response: Response, what: string): Promise<Uint8Array> {
+const MAX_ACTIVITY_FILE_BYTES = 50 * 1024 * 1024
+
+/** The bytes of a file response, refusing non-file MIME types and oversized bodies. */
+export async function fileBytes(provider: DeviceCloudProvider, response: Response, what: string, maxBytes: number = MAX_ACTIVITY_FILE_BYTES): Promise<Uint8Array> {
   if (!response.ok)
     throw await deviceCloudFailure(provider, response, what)
   const type = (response.headers.get('content-type') || '').toLowerCase()
   if (type.includes('json') || type.startsWith('text/html'))
     throw new DeviceCloudError(`${NAMES[provider]} ${what} answered ${type}, not a file`, { provider, status: response.status, body: (await response.text().catch(() => '')).slice(0, 300) })
-  return new Uint8Array(await response.arrayBuffer())
+  const declared = Number(response.headers.get('content-length'))
+  if (Number.isFinite(declared) && declared > maxBytes)
+    throw new DeviceCloudError(`${NAMES[provider]} ${what} exceeds ${maxBytes} bytes`, { provider, status: response.status })
+  if (!response.body) {
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    if (bytes.byteLength > maxBytes)
+      throw new DeviceCloudError(`${NAMES[provider]} ${what} exceeds ${maxBytes} bytes`, { provider, status: response.status })
+    return bytes
+  }
+  const reader = response.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    if (!value) continue
+    total += value.byteLength
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => {})
+      throw new DeviceCloudError(`${NAMES[provider]} ${what} exceeds ${maxBytes} bytes`, { provider, status: response.status })
+    }
+    chunks.push(value)
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    out.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return out
+}
+
+/** Reject loopback / private / link-local hosts on external file downloads unless an explicit test baseUrl matches. */
+export function isPrivateOrLoopbackHost(hostname: string): boolean {
+  const h = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h === '::1' || h === '0:0:0:0:0:0:0:1') return true
+  if (/^127\./.test(h) || /^10\./.test(h) || /^0\./.test(h) || /^169\.254\./.test(h)) return true
+  if (/^192\.168\./.test(h)) return true
+  const m172 = /^172\.(\d+)\./.exec(h)
+  if (m172 && Number(m172[1]) >= 16 && Number(m172[1]) <= 31) return true
+  if (/^(?:fc|fd|fe80:)/i.test(h)) return true
+  return false
 }
 
 /** A number the provider sent as a number or a numeric string, or undefined. */

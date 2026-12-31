@@ -1,6 +1,6 @@
 import type { DailyActivity, DateRangeOptions, HealthMetric, HeartRateSample, HRVSample, SleepSession } from '../types'
 import type { CloudActivity, CloudActivityFile } from './device-cloud'
-import { BaseDeviceCloudDriver, DeviceCloudAuthError, DeviceCloudError, dayWindows, deviceCloudFailure, fileBytes, numeric, positive, rangeOf, ymdUtc } from './device-cloud'
+import { BaseDeviceCloudDriver, DeviceCloudAuthError, DeviceCloudError, dayWindows, deviceCloudFailure, fileBytes, isPrivateOrLoopbackHost, numeric, positive, rangeOf, ymdUtc } from './device-cloud'
 
 /**
  * COROS' Open API (open.coros.com), for partners only: COROS sends its API
@@ -150,7 +150,7 @@ export class CorosCloudDriver extends BaseDeviceCloudDriver {
 
   private async query(path: string, from: string, to: string, what: string): Promise<any> {
     const params = new URLSearchParams({ token: this.accessToken, openId: this.openId, startDate: compact(from), endDate: compact(to) })
-    return this.answer(await fetch(`${this.baseUrl}${path}?${params}`, { headers: { Accept: 'application/json' } }), what)
+    return this.answer(await fetch(`${this.baseUrl}${path}?${params}`, { headers: { Accept: 'application/json' }, redirect: 'error', signal: AbortSignal.timeout(20_000) }), what)
   }
 
   private windows(options: DateRangeOptions | undefined, days: number): Array<{ from: string, to: string }> {
@@ -165,7 +165,7 @@ export class CorosCloudDriver extends BaseDeviceCloudDriver {
 
   private async post(path: string, form: Record<string, string>, what: string): Promise<any> {
     const body = new URLSearchParams({ token: this.accessToken, openId: this.openId, ...form })
-    return this.answer(await fetch(`${this.baseUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body }), what)
+    return this.answer(await fetch(`${this.baseUrl}${path}`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'Accept': 'application/json' }, body, redirect: 'error', signal: AbortSignal.timeout(20_000) }), what)
   }
 
   /** One stable partner workout id survives edits, moves and retries. */
@@ -242,9 +242,11 @@ export class CorosCloudDriver extends BaseDeviceCloudDriver {
     if (!activity.fileUrl)
       return null
     const url = new URL(activity.fileUrl)
-    if (url.protocol !== 'https:' && url.hostname !== 'localhost' && url.hostname !== '127.0.0.1')
-      throw new DeviceCloudError('COROS file links must be https', { provider: 'coros', status: 0 })
-    const response = await fetch(url, { headers: { Accept: '*/*' } })
+    const testBase = this.baseUrl !== COROS_API_BASE ? new URL(this.baseUrl).origin : null
+    const sameTestOrigin = testBase !== null && url.origin === testBase
+    if (!sameTestOrigin && (url.protocol !== 'https:' || url.username || url.password || isPrivateOrLoopbackHost(url.hostname)))
+      throw new DeviceCloudError('COROS file links must be public https URLs', { provider: 'coros', status: 0 })
+    const response = await fetch(url, { headers: { Accept: '*/*' }, redirect: 'error', signal: AbortSignal.timeout(30_000) })
     return { bytes: await fileBytes('coros', response, 'downloading the .fit'), filename: `coros-${activity.id}.fit`, format: 'fit' }
   }
 

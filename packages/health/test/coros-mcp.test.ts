@@ -56,7 +56,7 @@ describe('COROS public MCP', () => {
   })
   test('reads resting heart rate from the daily summary, never the day average or minimum', async () => {
     const driver = new CorosMcpDriver('test-token', { region: 'us', endpoint: server.url.toString() })
-    expect(await driver.getHeartRate()).toEqual([{ timestamp: '2026-10-16T00:00:00Z', bpm: 48, source: 'resting' }])
+    expect(await driver.getHeartRate()).toEqual([{ day: '2026-10-16', timestamp: '2026-10-16T00:00:00Z', bpm: 48, source: 'resting' }])
   })
   test('calls no tool COROS retired on 2026-12-17', () => {
     const names = calls.map(call => call.params?.name).filter(Boolean)

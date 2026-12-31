@@ -148,6 +148,55 @@ export class AppleHealthDriver implements HealthDriver {
     )
   }
 
+  private weightToKg(value: string, unit?: string): number {
+    const num = Number.parseFloat(value)
+    if (!Number.isFinite(num)) return 0
+    const u = (unit || '').trim().toLowerCase()
+    if (u === 'lb' || u === 'lbs') return num * 0.45359237
+    if (u === 'st') return num * 6.35029318
+    if (u === 'g') return num / 1000
+    return num
+  }
+
+  private distanceToMeters(value: string, unit?: string): number {
+    const num = Number.parseFloat(value)
+    if (!Number.isFinite(num)) return 0
+    const u = (unit || '').trim().toLowerCase()
+    if (u === 'mi' || u === 'mile' || u === 'miles') return num * 1609.344
+    if (u === 'm') return num
+    if (u === 'yd') return num * 0.9144
+    if (u === 'ft') return num * 0.3048
+    return num * 1000
+  }
+
+  private energyToKcal(value: string, unit?: string): number {
+    const num = Number.parseFloat(value)
+    if (!Number.isFinite(num)) return 0
+    const u = (unit || '').trim().toLowerCase()
+    if (u === 'kj') return num / 4.184
+    if (u === 'j') return num / 4184
+    return num
+  }
+
+  private bodyFatToPercent(value: string, unit?: string): number {
+    const num = Number.parseFloat(value)
+    if (!Number.isFinite(num)) return 0
+    const u = (unit || '').trim().toLowerCase()
+    if (u === '%' && num <= 1) return num * 100
+    if (num > 0 && num <= 1) return num * 100
+    return num
+  }
+
+  private heightToCm(value: string, unit?: string): number {
+    const num = Number.parseFloat(value)
+    if (!Number.isFinite(num)) return 0
+    const u = (unit || '').trim().toLowerCase()
+    if (u === 'm') return num * 100
+    if (u === 'in') return num * 2.54
+    if (u === 'ft') return num * 30.48
+    return num
+  }
+
   // ===========================================================================
   // Sleep
   // ===========================================================================
@@ -155,10 +204,10 @@ export class AppleHealthDriver implements HealthDriver {
   async getSleep(options?: DateRangeOptions): Promise<SleepSession[]> {
     const sleepRecords = this.getRecordsByType('HKCategoryTypeIdentifierSleepAnalysis', options)
 
-    // Group by day
+    // Group by wake day (endDate) so overnight sleep crossing midnight stays one session.
     const byDay = new Map<string, AppleHealthRecord[]>()
     for (const record of sleepRecords) {
-      const day = record.startDate.slice(0, 10)
+      const day = (record.endDate || record.startDate).slice(0, 10)
       if (!byDay.has(day)) byDay.set(day, [])
       byDay.get(day)!.push(record)
     }
@@ -268,13 +317,13 @@ export class AppleHealthDriver implements HealthDriver {
     for (const r of calorieRecords) {
       const day = r.startDate.slice(0, 10)
       if (!byDay.has(day)) byDay.set(day, { steps: 0, calories: 0, distance: 0 })
-      byDay.get(day)!.calories += Number.parseFloat(r.value) || 0
+      byDay.get(day)!.calories += this.energyToKcal(r.value, r.unit)
     }
 
     for (const r of distanceRecords) {
       const day = r.startDate.slice(0, 10)
       if (!byDay.has(day)) byDay.set(day, { steps: 0, calories: 0, distance: 0 })
-      byDay.get(day)!.distance += Number.parseFloat(r.value) || 0
+      byDay.get(day)!.distance += this.distanceToMeters(r.value, r.unit)
     }
 
     return Array.from(byDay.entries()).map(([day, data]) => ({
@@ -283,7 +332,7 @@ export class AppleHealthDriver implements HealthDriver {
       activeCalories: Math.round(data.calories),
       totalCalories: Math.round(data.calories),
       steps: Math.round(data.steps),
-      equivalentWalkingDistance: Math.round(data.distance * 1000),
+      equivalentWalkingDistance: Math.round(data.distance),
       highActivityTime: 0,
       mediumActivityTime: 0,
       lowActivityTime: 0,
@@ -309,16 +358,20 @@ export class AppleHealthDriver implements HealthDriver {
 
     return this.workoutRecords
       .filter(w => this.filterByDate(w.startDate, options))
-      .map((w, i) => ({
-        id: `apple_workout_${i}`,
-        activity: w.workoutActivityType.replace('HKWorkoutActivityType', ''),
-        day: w.startDate.slice(0, 10),
-        startDatetime: w.startDate,
-        endDatetime: w.endDate,
-        calories: Number.parseFloat(w.totalEnergyBurned) || undefined,
-        distance: Number.parseFloat(w.totalDistance) ? Number.parseFloat(w.totalDistance) * 1000 : undefined,
-        source: 'apple_health' as const,
-      }))
+      .map((w, i) => {
+        const calories = w.totalEnergyBurned ? this.energyToKcal(w.totalEnergyBurned, w.totalEnergyBurnedUnit) : 0
+        const distance = w.totalDistance ? this.distanceToMeters(w.totalDistance, w.totalDistanceUnit) : 0
+        return {
+          id: `apple_workout_${i}`,
+          activity: w.workoutActivityType.replace('HKWorkoutActivityType', ''),
+          day: w.startDate.slice(0, 10),
+          startDatetime: w.startDate,
+          endDatetime: w.endDate,
+          calories: calories > 0 ? Math.round(calories) : undefined,
+          distance: distance > 0 ? Math.round(distance) : undefined,
+          source: 'apple_health' as const,
+        }
+      })
   }
 
   // ===========================================================================
@@ -426,8 +479,8 @@ export class AppleHealthDriver implements HealthDriver {
     const leanRecords = this.getRecordsByType('HKQuantityTypeIdentifierLeanBodyMass', options)
     const bmiRecords = this.getRecordsByType('HKQuantityTypeIdentifierBodyMassIndex', options)
 
-    const fatByDay = new Map(fatRecords.map(r => [r.startDate.slice(0, 10), Number.parseFloat(r.value)]))
-    const leanByDay = new Map(leanRecords.map(r => [r.startDate.slice(0, 10), Number.parseFloat(r.value)]))
+    const fatByDay = new Map(fatRecords.map(r => [r.startDate.slice(0, 10), this.bodyFatToPercent(r.value, r.unit)]))
+    const leanByDay = new Map(leanRecords.map(r => [r.startDate.slice(0, 10), this.weightToKg(r.value, r.unit)]))
     const bmiByDay = new Map(bmiRecords.map(r => [r.startDate.slice(0, 10), Number.parseFloat(r.value)]))
 
     return weightRecords.map((r, i) => {
@@ -436,7 +489,7 @@ export class AppleHealthDriver implements HealthDriver {
         id: `apple_health_bc_${i}`,
         day,
         timestamp: r.startDate,
-        weight: Number.parseFloat(r.value),
+        weight: this.weightToKg(r.value, r.unit),
         bmi: bmiByDay.get(day),
         bodyFatPercentage: fatByDay.get(day),
         leanMass: leanByDay.get(day),
@@ -457,7 +510,7 @@ export class AppleHealthDriver implements HealthDriver {
         id: `apple_health_wt_${i}`,
         day,
         timestamp: r.startDate,
-        weight: Number.parseFloat(r.value),
+        weight: this.weightToKg(r.value, r.unit),
         bmi: bmiByDay.get(day),
         source: 'apple_health' as const,
       }
@@ -486,8 +539,8 @@ export class AppleHealthDriver implements HealthDriver {
     const latestWeight = weightRecords.length > 0 ? weightRecords[weightRecords.length - 1] : null
 
     return {
-      height: latestHeight ? Number.parseFloat(latestHeight.value) : undefined,
-      weight: latestWeight ? Number.parseFloat(latestWeight.value) : undefined,
+      height: latestHeight ? this.heightToCm(latestHeight.value, latestHeight.unit) : undefined,
+      weight: latestWeight ? this.weightToKg(latestWeight.value, latestWeight.unit) : undefined,
     }
   }
 }
