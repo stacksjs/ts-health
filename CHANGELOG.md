@@ -1,5 +1,16 @@
 # Changelog
 
+[Compare changes](https://github.com/stacksjs/ts-health/compare/v0.1.44...v0.1.45)
+
+## 🐛 Bug Fixes
+
+- **drivers**: stream Apple Health export, harden Renpho/Polar/Suunto ([44d56ad](https://github.com/stacksjs/ts-health/commit/44d56ad)) _(by Chris Breuer)_
+- **drivers,glucose**: normalize units, TZ dates, Dexcom mmol/L, O(N) merge, and SSRF/timeouts ([ae3e6be](https://github.com/stacksjs/ts-health/commit/ae3e6be)) _(by Chris Breuer)_
+
+## Contributors
+
+- _Chris Breuer_
+
 [Compare changes](https://github.com/stacksjs/ts-health/compare/v0.1.43...v0.1.44)
 
 ## 🐛 Bug Fixes
