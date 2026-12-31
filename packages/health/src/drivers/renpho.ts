@@ -60,6 +60,7 @@ export class RenphoDriver implements HealthDriver {
     const response = await fetch(`${this.baseUrl}/v3/users/sign_in.json`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(15_000),
       body: JSON.stringify({
         email: this.email,
         password: this.password,
@@ -103,6 +104,7 @@ export class RenphoDriver implements HealthDriver {
       headers: {
         'Content-Type': 'application/json',
       },
+      signal: AbortSignal.timeout(15_000),
     })
 
     if (!response.ok) {
@@ -110,7 +112,16 @@ export class RenphoDriver implements HealthDriver {
       throw new Error(`Renpho API error ${response.status}: ${text}`)
     }
 
-    return response.json() as Promise<T>
+    const data = await response.json() as T & { status_code?: string, error?: string, message?: string }
+    if (data && typeof data === 'object' && data.status_code !== undefined && String(data.status_code) !== '20000') {
+      const code = String(data.status_code)
+      if (code === '10101' || code === '10102' || code === '10104' || code === '10002') {
+        this.sessionKey = null
+      }
+      throw new Error(`Renpho API failed with status_code ${code}: ${data.message ?? data.error ?? 'session or request error'}`)
+    }
+
+    return data
   }
 
   // ===========================================================================
@@ -118,27 +129,63 @@ export class RenphoDriver implements HealthDriver {
   // ===========================================================================
 
   async getBodyComposition(options?: DateRangeOptions): Promise<BodyComposition[]> {
-    const params: Record<string, string | number> = {}
+    const baseParams: Record<string, string | number> = {}
 
     if (options?.startDate) {
-      params.date_from = options.startDate
+      baseParams.date_from = options.startDate
     }
     if (options?.endDate) {
-      params.date_to = options.endDate
+      baseParams.date_to = options.endDate
     }
 
-    const data = await this.request<{
-      last_at: number
-      measurements: RenphoMeasurement[]
-    }>(
-      '/v2/measurements/list.json',
-      params,
-    )
+    const allMeasurements: RenphoMeasurement[] = []
+    const seenIds = new Set<string | number>()
+    let cursor: number | undefined
+    const maxPages = 20
 
-    return (data.measurements ?? []).map((m) => {
-      const timestamp = new Date(m.time_stamp * 1000).toISOString()
+    for (let page = 0; page < maxPages; page++) {
+      const params = cursor !== undefined ? { ...baseParams, last_at: cursor } : baseParams
+      const data = await this.request<{
+        status_code?: string
+        last_at?: number
+        measurements?: RenphoMeasurement[]
+      }>(
+        '/v2/measurements/list.json',
+        params,
+      )
 
-      return {
+      const batch = Array.isArray(data.measurements) ? data.measurements : []
+      let added = 0
+      for (const m of batch) {
+        const key = m.id ?? m.time_stamp
+        if (key !== undefined && seenIds.has(key))
+          continue
+        if (key !== undefined)
+          seenIds.add(key)
+        allMeasurements.push(m)
+        added++
+      }
+
+      const nextCursor = typeof data.last_at === 'number' && Number.isFinite(data.last_at) && data.last_at > 0
+        ? data.last_at
+        : undefined
+      if (batch.length === 0 || added === 0 || nextCursor === undefined || nextCursor === cursor)
+        break
+      cursor = nextCursor
+    }
+
+    const results: BodyComposition[] = []
+    for (const m of allMeasurements) {
+      const rawTs = Number(m.time_stamp)
+      if (!Number.isFinite(rawTs) || rawTs <= 0)
+        continue
+      const ms = rawTs > 1e12 ? rawTs : rawTs * 1000
+      const date = new Date(ms)
+      if (Number.isNaN(date.getTime()))
+        continue
+      const timestamp = date.toISOString()
+
+      results.push({
         id: m.id,
         day: timestamp.slice(0, 10),
         timestamp,
@@ -154,8 +201,9 @@ export class RenphoDriver implements HealthDriver {
         subcutaneousFat: m.subfat,
         skeletalMuscle: m.skeletal_muscle,
         source: 'renpho' as const,
-      }
-    })
+      })
+    }
+    return results
   }
 
   async getWeightMeasurements(options?: DateRangeOptions): Promise<WeightMeasurement[]> {

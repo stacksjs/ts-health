@@ -77,7 +77,10 @@ export function isoDurationSeconds(value: unknown): number | null {
 
 /** A local "2008-10-13T10:40:02" and its offset east of UTC (minutes) as an instant. */
 function localToUtc(local: string, offsetMinutes: number): number {
-  const wall = Date.parse(`${local.replace(/\.\d+$/, '').replace(/Z$/, '')}Z`)
+  const trimmed = local.trim()
+  if (/(?:Z|[+-]\d{2}:?\d{2})$/i.test(trimmed))
+    return Date.parse(trimmed)
+  const wall = Date.parse(`${trimmed.replace(/\.\d+$/, '')}Z`)
   return wall - offsetMinutes * 60_000
 }
 
@@ -103,6 +106,7 @@ export class PolarAccessLinkDriver extends BaseDeviceCloudDriver {
   private async call(path: string, init: RequestInit = {}, what = path): Promise<Response> {
     const response = await fetch(`${this.baseUrl}${path}`, {
       ...init,
+      signal: init.signal ?? AbortSignal.timeout(15_000),
       headers: { Authorization: `Bearer ${this.accessToken}`, Accept: 'application/json', ...(init.headers as Record<string, string> | undefined) },
     })
     if (response.status === 429)

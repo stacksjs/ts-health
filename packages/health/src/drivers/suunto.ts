@@ -125,8 +125,31 @@ export class SuuntoCloudDriver extends BaseDeviceCloudDriver {
     return { 'Authorization': `Bearer ${this.accessToken}`, 'Ocp-Apim-Subscription-Key': this.subscriptionKey, 'Accept': accept }
   }
 
+  private async fetchSafe(url: string, accept = 'application/json'): Promise<Response> {
+    let current = url
+    const baseOrigin = new URL(this.baseUrl).origin
+    for (let redirects = 0; redirects <= 5; redirects++) {
+      const sameOrigin = new URL(current).origin === baseOrigin
+      const response = await fetch(current, {
+        headers: sameOrigin ? this.headers(accept) : { Accept: accept },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(15_000),
+      })
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location')
+        if (!location)
+          return response
+        await response.body?.cancel().catch(() => {})
+        current = new URL(location, current).toString()
+        continue
+      }
+      return response
+    }
+    throw new DeviceCloudError('Suunto redirect limit exceeded', { provider: 'suunto', status: 0 })
+  }
+
   private async json(path: string, what: string): Promise<any> {
-    const response = await fetch(`${this.baseUrl}${path}`, { headers: this.headers() })
+    const response = await this.fetchSafe(`${this.baseUrl}${path}`)
     if (response.status === 204 || response.status === 404)
       return null
     if (!response.ok)
@@ -169,7 +192,7 @@ export class SuuntoCloudDriver extends BaseDeviceCloudDriver {
   }
 
   async downloadActivityFile(activity: CloudActivity): Promise<CloudActivityFile | null> {
-    const response = await fetch(`${this.baseUrl}/v3/workouts/${encodeURIComponent(activity.id)}/fit`, { headers: this.headers('*/*') })
+    const response = await this.fetchSafe(`${this.baseUrl}/v3/workouts/${encodeURIComponent(activity.id)}/fit`, '*/*')
     if (response.status === 204 || response.status === 404)
       return null
     return { bytes: await fileBytes('suunto', response, 'downloading the .fit'), filename: `suunto-${activity.id}.fit`, format: 'fit' }
